@@ -1,0 +1,385 @@
+"""
+COMPROMISED ACCOUNT AUDIT  (all data below is invented)
+CPSC 222 Final Project
+
+QUESTION
+    If an account is compromised, which resources can it reach (directly or
+    through delegation), and which of those were never approved?
+
+THE THREE TECHNIQUES (each one feeds the next)
+    Step 1  compose()            Week 2 / 7   user->role + role->resource
+                                              = DIRECT access
+    Step 2  warshall()           Week 3 / 8   direct access + delegation links
+                                              = ALL access (even indirect)
+    Step 3  unexpected_access()  Week 1       reachable - approved
+                                              = what to investigate
+
+HOW TO READ THE REPORT COLORS
+    GREEN  = approved / safe
+    YELLOW = medium risk
+    RED    = unexpected access or high risk  <- look here first
+    CYAN   = headings
+"""
+
+import os
+
+# ---------------------------------------------------------------------
+# COLORS
+# Set USE_COLOR to False if your screen shows strange symbols like [91m.
+# ---------------------------------------------------------------------
+USE_COLOR = True
+
+os.system('')  # makes colors work in the Windows terminal (harmless elsewhere)
+
+RED = '\033[91m'
+GREEN = '\033[92m'
+YELLOW = '\033[93m'
+CYAN = '\033[96m'
+BOLD = '\033[1m'
+RESET = '\033[0m'
+
+
+def paint(text, color):
+    """Return the text wrapped in a color code (or plain text if colors are off)."""
+    if USE_COLOR:
+        return color + text + RESET
+    return text
+
+
+# =====================================================================
+# PART 1: THE THREE TECHNIQUES
+# =====================================================================
+
+def compose(r1, r2):
+    """TECHNIQUE 1 - Relation composition.
+
+    Return every pair (a, c) where (a, b) is in r1 AND (b, c) is in r2.
+    Example: r1 = {('Engineer', 'Deployer')}
+             r2 = {('Deployer', 'Build Console')}
+             answer = {('Engineer', 'Build Console')}
+    """
+    result = set()
+    for a, b in r1:
+        for b2, c in r2:
+            if b == b2:                 # the "middle" items match
+                result.add((a, c))
+    return result
+
+
+def warshall(nodes, edges):
+    """TECHNIQUE 2 - Warshall's algorithm (transitive closure).
+
+    nodes: a list of names, like ['A', 'B', 'C']
+    edges: a set of pairs, like {('A', 'B'), ('B', 'C')}
+    Returns a set of pairs (x, y) meaning "x can reach y in one or more steps".
+    """
+    # Check the input first so a typo gives a clear message.
+    for source, target in edges:
+        if source not in nodes or target not in nodes:
+            raise ValueError('Edge ' + str((source, target)) +
+                             ' uses a name that is not in the nodes list.')
+
+    n = len(nodes)
+
+    # Give each name a number (its row/column in the matrix).
+    # Example: {'A': 0, 'B': 1, 'C': 2}
+    number_of = {}
+    for position in range(n):
+        number_of[nodes[position]] = position
+
+    # Build the matrix. matrix[i][j] is True when there is an edge i -> j.
+    # Start with all False (no edges), then switch on the real edges.
+    matrix = []
+    for i in range(n):
+        matrix.append([False] * n)
+    for source, target in edges:
+        matrix[number_of[source]][number_of[target]] = True
+
+    # The Warshall step. k is the "allowed middle stop".
+    # If i can reach k, and k can reach j, then i can reach j.
+    for k in range(n):
+        for i in range(n):
+            for j in range(n):
+                if matrix[i][k] and matrix[k][j]:
+                    matrix[i][j] = True
+
+    # Turn the matrix back into a set of pairs of names.
+    reachable = set()
+    for i in range(n):
+        for j in range(n):
+            if matrix[i][j]:
+                reachable.add((nodes[i], nodes[j]))
+    return reachable
+
+
+def unexpected_access(reachable, approved):
+    """TECHNIQUE 3 - Set difference.
+
+    Return the things that CAN be reached but were NOT approved.
+    """
+    return reachable - approved
+
+
+# =====================================================================
+# PART 2: HELPER FUNCTIONS (not one of the three techniques)
+# =====================================================================
+
+def get_reachable(account, paths, resource_set):
+    """Return the resources (not accounts) that this account can reach."""
+    reachable = set()
+    for source, target in paths:
+        if source == account and target in resource_set:
+            reachable.add(target)
+    return reachable
+
+
+def find_path(start, goal, edges):
+    """Find ONE chain of steps from start to goal, or None if there is none.
+
+    Example answer: ['Engineer', 'Build Console', 'Payroll Service']
+    The report uses this to show WHY something is reachable.
+    """
+    waiting = [[start]]      # chains we still need to extend
+    seen = {start}           # names we have already visited
+    while len(waiting) > 0:
+        path = waiting.pop(0)            # take the oldest chain
+        last = path[-1]                  # where that chain currently ends
+        if last == goal:
+            return path
+        for source, target in edges:
+            if source == last and target not in seen:
+                seen.add(target)
+                waiting.append(path + [target])
+    return None
+
+
+def risk_color(level):
+    """Pick a color for a risk level."""
+    if level == 'High':
+        return RED
+    if level == 'Medium':
+        return YELLOW
+    return GREEN
+
+
+# =====================================================================
+# PART 3: THE INVENTED DATA
+# =====================================================================
+
+accounts = ['Engineer', 'Analyst', 'Intern', 'Payroll Service']
+resources = {'Build Console', 'Logs', 'Payroll Service', 'Payroll API'}
+
+# (user, role) pairs and (role, resource) pairs
+user_roles = {('Engineer', 'Deployer'), ('Analyst', 'Reader')}
+role_permissions = {('Deployer', 'Build Console'), ('Reader', 'Logs')}
+
+# "X can hand access over to Y" links
+delegation = {('Build Console', 'Payroll Service'),
+              ('Payroll Service', 'Payroll API')}
+
+# What each account is ALLOWED to reach
+approved = {
+    'Engineer': {'Build Console'},
+    'Analyst': {'Logs'},
+    'Intern': set(),
+    'Payroll Service': {'Payroll API'}
+}
+
+risk_levels = {
+    'Build Console': 'Medium',
+    'Logs': 'Medium',
+    'Payroll Service': 'High',
+    'Payroll API': 'High'
+}
+
+# Every account and every resource is a node in the graph.
+# (Built from the data above so the list can never get out of sync.)
+nodes = list(accounts)
+for name in sorted(resources):
+    if name not in nodes:
+        nodes.append(name)
+
+
+# =====================================================================
+# PART 4: CONNECT THE TECHNIQUES
+# =====================================================================
+
+direct_access = compose(user_roles, role_permissions)    # Step 1
+all_edges = direct_access | delegation                   # feed step 1 into step 2
+all_paths = warshall(nodes, all_edges)                   # Step 2
+# Step 3 (unexpected_access) is used per account in audit() below.
+
+
+# =====================================================================
+# PART 5: CHECKS  (worked by hand first, then checked with assert)
+# =====================================================================
+
+def run_tests():
+    # --- Technique 1: composition -------------------------------------
+    # By hand: Engineer->Deployer->Build Console, Analyst->Reader->Logs.
+    assert direct_access == {('Engineer', 'Build Console'),
+                             ('Analyst', 'Logs')}
+    # Tricky: empty input gives an empty answer.
+    assert compose(set(), role_permissions) == set()
+    # Tricky: nothing lines up, so nothing is produced.
+    assert compose({('A', 'X')}, {('Y', 'Z')}) == set()
+    # Tricky: two paths to the same place give ONE pair (sets have no repeats).
+    assert compose({('A', 'R1'), ('A', 'R2')},
+                   {('R1', 'F'), ('R2', 'F')}) == {('A', 'F')}
+
+    # --- Technique 2: Warshall ----------------------------------------
+    # By hand: Engineer -> Build Console -> Payroll Service -> Payroll API.
+    # The closure adds Engineer->Payroll Service, Engineer->Payroll API,
+    # and Build Console->Payroll API.
+    chain = ['Engineer', 'Build Console', 'Payroll Service', 'Payroll API']
+    chain_edges = {('Engineer', 'Build Console'),
+                   ('Build Console', 'Payroll Service'),
+                   ('Payroll Service', 'Payroll API')}
+    assert warshall(chain, chain_edges) == chain_edges | {
+        ('Engineer', 'Payroll Service'), ('Engineer', 'Payroll API'),
+        ('Build Console', 'Payroll API')}
+    # Tricky: a loop lets both nodes reach themselves.
+    assert warshall(['A', 'B'], {('A', 'B'), ('B', 'A')}) == {
+        ('A', 'B'), ('B', 'A'), ('A', 'A'), ('B', 'B')}
+    # Tricky: empty graph.
+    assert warshall([], set()) == set()
+    # Tricky: a node nothing can reach (C) stays unreachable.
+    assert warshall(['A', 'B', 'C'], {('A', 'B')}) == {('A', 'B')}
+    # Tricky: an edge with an unknown name is rejected with a clear error.
+    try:
+        warshall(['A'], {('A', 'B')})
+        assert False, 'warshall should have rejected the unknown node B'
+    except ValueError:
+        pass
+
+    # --- Technique 3: set difference ----------------------------------
+    # By hand: {Build Console, Payroll Service, Payroll API} - {Build Console}
+    #          = {Payroll Service, Payroll API}
+    assert unexpected_access({'Build Console', 'Payroll Service', 'Payroll API'},
+                             {'Build Console'}) == {'Payroll Service',
+                                                    'Payroll API'}
+    # Tricky: nothing reachable.
+    assert unexpected_access(set(), {'Logs'}) == set()
+    # Tricky: reachable equals approved (a tie), so nothing is unexpected.
+    assert unexpected_access({'Logs'}, {'Logs'}) == set()
+
+    # --- All three together (worked by hand for every account) --------
+    engineer = get_reachable('Engineer', all_paths, resources)
+    assert engineer == {'Build Console', 'Payroll Service', 'Payroll API'}
+    assert unexpected_access(engineer, approved['Engineer']) == {
+        'Payroll Service', 'Payroll API'}
+    assert get_reachable('Analyst', all_paths, resources) == {'Logs'}
+    assert get_reachable('Intern', all_paths, resources) == set()
+    assert get_reachable('Payroll Service', all_paths, resources) == {
+        'Payroll API'}
+    for name in ['Analyst', 'Intern', 'Payroll Service']:
+        reachable = get_reachable(name, all_paths, resources)
+        assert unexpected_access(reachable, approved[name]) == set()
+
+    # --- Helper -------------------------------------------------------
+    assert find_path('Engineer', 'Payroll API', all_edges) == chain
+    assert find_path('Intern', 'Logs', all_edges) is None
+
+    print(paint('All tests passed.', GREEN))
+
+
+# =====================================================================
+# PART 6: THE REPORT AND MENU
+# =====================================================================
+
+def print_heading(text):
+    """Print a big colored heading."""
+    print('\n' + paint(BOLD + '=== ' + text + ' ===', CYAN))
+
+
+def print_list(label, items, color, tag):
+    """Print a label, then each item on its own line in the given color.
+
+    tag is the note written after each item, like '(approved)'.
+    Prints 'None' if the list is empty.
+    """
+    print(paint(label, BOLD))
+    if len(items) == 0:
+        print('  None')
+    else:
+        for item in sorted(items):
+            print('  ' + paint(item + '  ' + tag, color))
+
+
+def print_reachable(reachable, approved_set):
+    """Print each reachable resource: GREEN if approved, RED if not."""
+    print(paint('Reachable resources:', BOLD))
+    if len(reachable) == 0:
+        print('  None')
+    for item in sorted(reachable):
+        if item in approved_set:
+            print('  ' + paint(item + '  (approved)', GREEN))
+        else:
+            print('  ' + paint(item + '  (NOT approved)', RED))
+
+
+def audit(account):
+    """Print the audit report for one compromised account."""
+    reachable = get_reachable(account, all_paths, resources)
+    unexpected = unexpected_access(reachable, approved[account])
+
+    print_heading('AUDIT: ' + account)
+    print_list('Approved resources:', approved[account], GREEN, '(approved)')
+    print_reachable(reachable, approved[account])
+
+    # The one-line answer comes first, so it does not get lost.
+    if len(unexpected) == 0:
+        print(paint('\nRESULT: No unexpected access found.', GREEN))
+        return
+
+    print(paint('\nRESULT: ' + str(len(unexpected)) +
+                ' unexpected resource(s) found!', RED + BOLD))
+
+    # For each unexpected resource, show the chain of steps that leads to it.
+    links_to_review = set()
+    print(paint('\nHow the account gets there:', BOLD))
+    for resource in sorted(unexpected):
+        path = find_path(account, resource, all_edges)
+        chain_text = ' -> '.join(path)      # joins names with arrows
+        level = risk_levels[resource]
+        print('  ' + chain_text + '   ' +
+              paint('[' + level + ' risk]', risk_color(level)))
+
+        # Remember any delegation links used along the way.
+        for position in range(len(path) - 1):
+            step = (path[position], path[position + 1])
+            if step in delegation:
+                links_to_review.add(step)
+
+    print(paint('\nWhat to do:', BOLD))
+    print('  Review the permissions and delegation links that allow')
+    print('  access to the unexpected resources:')
+    for source, target in sorted(links_to_review):
+        print('  ' + paint('Review: ' + source + ' -> ' + target, YELLOW))
+
+
+def main():
+    while True:
+        print_heading('COMPROMISED ACCOUNT AUDIT (Invented Data)')
+        for position in range(len(accounts)):
+            print(str(position + 1) + '. ' + accounts[position])
+        print('0. Exit')
+
+        try:
+            choice = input('Select an account: ').strip()
+        except EOFError:        # input ended (for example, piped input)
+            print('\nProgram ended.')
+            break
+
+        if choice == '0':
+            print('Program ended.')
+            break
+        elif choice.isdigit() and 1 <= int(choice) <= len(accounts):
+            audit(accounts[int(choice) - 1])
+        else:
+            print(paint('Invalid choice. Enter 0-' + str(len(accounts)) + '.',
+                        RED))
+
+
+run_tests()
+main()
